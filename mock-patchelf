@@ -1,0 +1,62 @@
+#!/bin/bash
+# Mock patchelf script to bypass ELF alignment issues on older glibc hosts
+
+echo "[$(date)] mock-patchelf called with: $@" >> ~/mock-patchelf-calls.log
+
+LINKER=""
+RPATH=""
+TARGET=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --set-interpreter)
+      LINKER="$2"
+      shift 2
+      ;;
+    --set-rpath)
+      RPATH="$2"
+      shift 2
+      ;;
+    *)
+      TARGET="$1"
+      shift
+      ;;
+  esac
+done
+
+if [ -z "$TARGET" ] || [ ! -f "$TARGET" ]; then
+  echo "mock-patchelf: Target file not found: $TARGET" >&2
+  exit 1
+fi
+
+if [ -f "${TARGET}.real" ]; then
+  EXISTING_LINKER=$(sed -n 's/^exec "\([^"]*\)".*/\1/p' "$TARGET")
+  EXISTING_RPATH=$(sed -n 's/.*--library-path "\([^"]*\)".*/\1/p' "$TARGET")
+  
+  [ -z "$LINKER" ] && LINKER="$EXISTING_LINKER"
+  [ -z "$RPATH" ] && RPATH="$EXISTING_RPATH"
+else
+  mv "$TARGET" "${TARGET}.real"
+fi
+
+cat << EOW > "$TARGET"
+#!/bin/bash
+# Unset variables to prevent double-wrapping in child processes
+unset VSCODE_SERVER_CUSTOM_GLIBC_LINKER
+unset VSCODE_SERVER_CUSTOM_GLIBC_PATH
+unset ANTIGRAVITY_IDE_SERVER_CUSTOM_GLIBC_LINKER
+unset ANTIGRAVITY_IDE_SERVER_CUSTOM_GLIBC_PATH
+
+# Export wrapper path for spawn-patch.js
+export VSCODE_NODE_WRAPPER="\$(realpath "\$0")"
+
+# Preload spawn-patch.js to fix process.execPath child spawning
+if [[ ! "\$NODE_OPTIONS" =~ "spawn-patch.js" ]]; then
+  export NODE_OPTIONS="--require \$HOME/bin/spawn-patch.js \${NODE_OPTIONS}"
+fi
+
+exec "$LINKER" --library-path "$RPATH" "${TARGET}.real" "\$@"
+EOW
+
+chmod +x "$TARGET"
+echo "mock-patchelf: Successfully wrapped $TARGET"
